@@ -44,9 +44,9 @@ class Session:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception:
-            return {"docs": [], "active": ""}
+            return self._empty()
         if not isinstance(data, dict):
-            return {"docs": [], "active": ""}
+            return self._empty()
         docs = []
         for item in data.get("docs") or []:
             if not isinstance(item, dict):
@@ -61,14 +61,38 @@ class Session:
             }
             if doc["id"]:
                 docs.append(doc)
-        return {"docs": docs, "active": str(data.get("active") or "")}
+        try:
+            ratio = float(data.get("split_ratio") or 0.0)
+        except (TypeError, ValueError):
+            ratio = 0.0
+        return {
+            "docs": docs,
+            "active": str(data.get("active") or ""),
+            "primary": str(data.get("primary") or ""),
+            "split": str(data.get("split") or ""),
+            "split_ratio": ratio if 0.1 < ratio < 0.9 else 0.5,
+        }
+
+    @staticmethod
+    def _empty() -> dict:
+        return {
+            "docs": [], "active": "", "primary": "", "split": "", "split_ratio": 0.5,
+        }
 
     def save(self, data: dict) -> None:
+        data = data or {}
+        try:
+            ratio = float(data.get("split_ratio") or 0.0)
+        except (TypeError, ValueError):
+            ratio = 0.0
         payload = {
-            "version": 1,
+            "version": 2,
             "ts": time.time(),
-            "active": str((data or {}).get("active") or ""),
-            "docs": (data or {}).get("docs") or [],
+            "active": str(data.get("active") or ""),
+            "primary": str(data.get("primary") or ""),
+            "split": str(data.get("split") or ""),
+            "split_ratio": ratio if 0.1 < ratio < 0.9 else 0.5,
+            "docs": data.get("docs") or [],
         }
         _atomic_json(self.path, payload)
 

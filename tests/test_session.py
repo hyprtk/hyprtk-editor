@@ -36,7 +36,30 @@ class SessionTest(unittest.TestCase):
 
     def test_missing_session_is_empty(self) -> None:
         loaded = Session(self.root / "nope.json").load()
-        self.assertEqual(loaded, {"docs": [], "active": ""})
+        self.assertEqual(loaded["docs"], [])
+        self.assertEqual(loaded["active"], "")
+        self.assertEqual(loaded["primary"], "")
+        self.assertEqual(loaded["split"], "")
+        self.assertEqual(loaded["split_ratio"], 0.5)
+
+    def test_split_layout_round_trips(self) -> None:
+        session = Session(self.root / "session.json")
+        session.save({
+            "active": "b",
+            "primary": "a",
+            "split": "b",
+            "split_ratio": 0.35,
+            "docs": [{"id": "a", "path": "/tmp/a.txt"}, {"id": "b", "path": "/tmp/b.txt"}],
+        })
+        loaded = session.load()
+        self.assertEqual(loaded["primary"], "a")
+        self.assertEqual(loaded["split"], "b")
+        self.assertAlmostEqual(loaded["split_ratio"], 0.35)
+
+    def test_split_ratio_is_clamped(self) -> None:
+        session = Session(self.root / "session.json")
+        session.save({"active": "a", "split_ratio": 5.0, "docs": [{"id": "a", "path": "x"}]})
+        self.assertEqual(session.load()["split_ratio"], 0.5)
 
     def test_corrupt_session_is_empty(self) -> None:
         path = self.root / "bad.json"

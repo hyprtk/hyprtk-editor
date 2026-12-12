@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 — 2026-12-12
+
+### Added
+
+- **Split view for comparing two files** (`Ctrl+\`). The editor area can show
+  two panes side by side, each a complete editor — its own tab's undo history,
+  syntax highlighting, git gutter, find and scroll position. A document lives
+  in one pane (no text mirroring), so undo stays sound on both sides. Drag the
+  divider to resize it (double-click recentres), or use the right-hand header's
+  swap and close buttons. `Ctrl+1` / `Ctrl+2` focus the left / right pane, and
+  **Compare with file…** loads a file straight into the right pane.
+- **Synchronised scrolling** (a toggle in the split header, or the command
+  palette): scrolling either pane scrolls the other by the same amount,
+  clamped to the shorter document.
+- The split survives a restart: the session now remembers which document sits
+  in each pane and the divider ratio.
+
+### Changed
+
+- Commands (save, find, line operations, print/PDF, status bar) follow the
+  **focused** pane rather than always the selected tab, so both sides of a
+  split are fully live.
+
 ## 0.2.8 — 2026-11-27
 
 ### Added

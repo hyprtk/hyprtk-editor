@@ -43,6 +43,15 @@ ApplicationWindow {
     // Dirty state is owned here, keyed by document id. QML hands the pane a
     // *copy* of the doc object, so the pane cannot mutate this map's source.
     property var dirty: ({})
+    // Split view: the left host always shows primaryId, the right host shows
+    // splitId ("" = no split). activeId is the *focused* document, so commands
+    // (save, find, status, line ops) follow whichever pane has the caret.
+    property string primaryId: ""
+    property string splitId: ""
+    property real splitRatio: 0.5
+    // Re-entrancy guard for synchronised scrolling: writing contentY on the
+    // other pane emits its own change, which must not bounce back.
+    property bool syncingScroll: false
 
     title: win.rev >= 0 ? win.titleText() : ""
 
@@ -70,6 +79,203 @@ ApplicationWindow {
 
     function activeDoc() { return docById(activeId); }
     function activePane() { return panes[activeId] || null; }
+
+    // -- split view ------------------------------------------------------
+    function isSplitVisible() {
+        return win.splitId !== "" && win.splitId !== win.primaryId
+            && !!win.panes[win.splitId] && !!win.docs.length;
+    }
+
+    function splitDocTitle() {
+        var doc = win.docById(win.splitId);
+        return doc ? (doc.title || "Untitled") : "";
+    }
+
+    function primaryDocTitle() {
+        var doc = win.docById(win.primaryId);
+        return doc ? (doc.title || "Untitled") : "";
+    }
+
+    // Keep primaryId pointing at an open document that is not the split one.
+    function ensurePrimary() {
+        if (win.primaryId && win.panes[win.primaryId]) {
+            if (win.primaryId !== win.splitId)
+                return;
+        }
+        var pick = "";
+        for (var i = 0; i < win.docs.length; i++) {
+            if (win.docs[i].id !== win.splitId) {
+                pick = win.docs[i].id;
+                break;
+            }
+        }
+        if (!pick && win.docs.length > 0)
+            pick = win.docs[0].id;
+        win.primaryId = pick;
+        // Only the split document is left: it cannot be in both hosts.
+        if (win.splitId === win.primaryId)
+            win.splitId = "";
+    }
+
+    // Move each pane to the host and visibility its slot implies. Panes not in
+    // a slot stay parented to the left host but hidden (their undo history and
+    // scroll survive).
+    function placePanes() {
+        win.ensurePrimary();
+        var split = win.isSplitVisible();
+        for (var id in win.panes) {
+            var pane = win.panes[id];
+            if (!pane)
+                continue;
+            var target = primaryPaneHost;
+            var show = false;
+            if (split && id === win.splitId) {
+                target = splitPaneHost;
+                show = true;
+            } else if (id === win.primaryId) {
+                target = primaryPaneHost;
+                show = true;
+            }
+            if (pane.parent !== target)
+                pane.parent = target;
+            pane.visible = show;
+        }
+    }
+
+    function nextDocId(id) {
+        if (win.docs.length < 2)
+            return "";
+        var index = win.docIndex(id);
+        for (var step = 1; step <= win.docs.length; step++) {
+            var candidate = win.docs[(index + step) % win.docs.length].id;
+            if (candidate !== id)
+                return candidate;
+        }
+        return "";
+    }
+
+    function focusPane(which) {
+        var id = which === 2 ? win.splitId : win.primaryId;
+        if (!id || !win.panes[id])
+            return;
+        win.activeId = id;
+        win.panes[id].focusEditor();
+        win.bump();
+        win.refreshFindForActive();
+        win.scheduleSessionSave();
+    }
+
+    // Called when a pane's text area takes focus: that document becomes the
+    // target for every command, keeping the split honest.
+    function paneFocused(id) {
+        if (!win.panes[id] || win.activeId === id)
+            return;
+        if (win.activeId && win.find[win.activeId])
+            win.storeFindQuery();
+        win.activeId = id;
+        win.bump();
+        win.refreshFindForActive();
+        win.scheduleSessionSave();
+    }
+
+    function onPaneScrolled(id, y) {
+        if (!win.cfg.split_sync_scroll || !win.isSplitVisible() || win.syncingScroll)
+            return;
+        var otherId = id === win.primaryId ? win.splitId : win.primaryId;
+        if (!otherId || otherId === id)
+            return;
+        var other = win.panes[otherId];
+        if (!other || !other.scroll)
+            return;
+        win.syncingScroll = true;
+        var limit = Math.max(0, other.scroll.contentHeight - other.scroll.height);
+        other.scroll.contentY = Math.min(Math.max(0, y), limit);
+        syncGuard.restart();
+    }
+
+    function toggleSplit() {
+        if (win.isSplitVisible())
+            win.closeSplit();
+        else
+            win.openSplit();
+    }
+
+    function openSplit() {
+        if (win.docs.length === 0 || win.isSplitVisible())
+            return;
+        if (!win.primaryId)
+            win.primaryId = win.activeId || win.docs[0].id;
+        var candidate = win.nextDocId(win.primaryId);
+        if (!candidate) {
+            // One document open: ask for the file to compare against.
+            win.compareWithFile();
+            return;
+        }
+        win.splitId = candidate;
+        win.activeId = win.primaryId;
+        win.placePanes();
+        win.bump();
+        win.scheduleSessionSave();
+    }
+
+    function closeSplit() {
+        if (win.splitId === "")
+            return;
+        win.splitId = "";
+        if (win.activeId !== win.primaryId)
+            win.activeId = win.primaryId;
+        win.placePanes();
+        if (win.primaryId && win.panes[win.primaryId])
+            win.panes[win.primaryId].focusEditor();
+        win.bump();
+        win.scheduleSessionSave();
+        win.refreshFindForActive();
+    }
+
+    function swapPanes() {
+        if (!win.isSplitVisible())
+            return;
+        var left = win.primaryId;
+        win.primaryId = win.splitId;
+        win.splitId = left;
+        win.placePanes();
+        win.bump();
+        win.scheduleSessionSave();
+    }
+
+    // Load a file straight into the right-hand slot. With no split it opens
+    // one against the current document; with a split it replaces the compared
+    // file (the previous one stays open as a normal tab).
+    function compareWithFile() {
+        if (win.docs.length === 0) {
+            toast.show("Open a document first", "info");
+            return;
+        }
+        var files = Bridge.openDialog();
+        if (!files || files.length === 0)
+            return;
+        var data = Bridge.load(files[0]);
+        if (!data.ok) {
+            toast.show(data.error || "Could not open " + files[0], "error");
+            return;
+        }
+        var id = win.addDocument(data, false);
+        if (!id)
+            return;
+        if (!win.primaryId)
+            win.primaryId = win.activeId || win.docs[0].id;
+        win.splitId = id;
+        if (win.primaryId === win.splitId) {
+            // One document lives in one pane, so the same file cannot sit on
+            // both sides of the split.
+            win.closeSplit();
+            toast.show("That file is already open — pick another to compare", "info");
+            return;
+        }
+        win.placePanes();
+        win.bump();
+        win.scheduleSessionSave();
+    }
 
     function setDirty(id, value) {
         if (!id)
@@ -205,14 +411,23 @@ ApplicationWindow {
         // Assign doc *after* creation: initial properties go through QVariant
         // and hand the pane a copy, so dirty/title state would never reach the
         // tab strip. A direct JS assignment keeps the same object.
-        var pane = paneComponent.createObject(editorHost);
+        var pane = paneComponent.createObject(primaryPaneHost);
         if (pane) {
             pane.doc = data;
-            pane.anchors.fill = editorHost;
+            // Hidden until placePanes() decides its slot; otherwise every
+            // restored document would paint on top of the previous one.
+            pane.visible = false;
             // Dirty state lives in the document object: bump the revision so
             // the tab strip and title re-evaluate.
             pane.edited.connect(function () { win.bump(); });
             pane.dirtyChanged.connect(function (value) { win.setDirty(data.id, value); });
+            // Commands follow the focused pane, and the other pane follows the
+            // scroll when synchronised scrolling is on.
+            pane.area.activeFocusChanged.connect(function () {
+                if (pane.area.activeFocus)
+                    win.paneFocused(data.id);
+            });
+            pane.scrolled.connect(function (y) { win.onPaneScrolled(data.id, y); });
             pane.initialize();
         }
         panes[data.id] = pane;
@@ -220,6 +435,7 @@ ApplicationWindow {
             win.setDirty(data.id, true);
         if (activate !== false)
             activateTab(data.id);
+        win.placePanes();
         win.bump();
         win.scheduleSessionSave();
         return data.id;
@@ -237,11 +453,17 @@ ApplicationWindow {
             outgoing.matchIndex = win.matchIndex;
         }
 
+        // Selecting a tab puts that document in the left slot. If it was the
+        // compared document, swap the two so the split keeps both slots full.
+        if (win.splitId === id && win.primaryId !== id) {
+            win.splitId = win.primaryId;
+            win.primaryId = id;
+        } else {
+            win.primaryId = id;
+        }
         activeId = id;
-        for (var key in panes)
-            panes[key].visible = (key === id);
+        win.placePanes();
         var pane = panes[id];
-        pane.visible = true;
         pane.focusEditor();
         // Finish the switch (the pane is up, the title/status and the saved
         // session agree) *before* touching the find bar: the per-tab find
@@ -269,6 +491,12 @@ ApplicationWindow {
 
     function doClose(id) {
         var pane = panes[id];
+        var wasPrimary = win.primaryId === id;
+        var wasActive = win.activeId === id;
+        if (win.splitId === id)
+            win.splitId = "";
+        if (wasPrimary)
+            win.primaryId = "";
         Bridge.clearDraft(id);
         Bridge.detach(id);
         if (pane)
@@ -290,12 +518,26 @@ ApplicationWindow {
         }
         var index = docIndex(id);
         docs = docs.filter(function (item) { return item.id !== id; });
-        if (activeId === id) {
-            var next = docs[Math.min(index, docs.length - 1)];
-            activeId = next ? next.id : "";
-            if (next)
-                activateTab(next.id);
+        // Refill the left slot with the nearest remaining tab that is not the
+        // compared one, then keep activeId pointing at a live pane.
+        if (!win.primaryId || !win.panes[win.primaryId]) {
+            var pick = "";
+            for (var step = 0; step < docs.length; step++) {
+                var candidate = docs[(index + step) % docs.length];
+                if (candidate && candidate.id !== win.splitId) {
+                    pick = candidate.id;
+                    break;
+                }
+            }
+            if (!pick && docs.length > 0)
+                pick = docs[0].id;
+            win.primaryId = pick;
         }
+        if (win.splitId === win.primaryId)
+            win.splitId = "";
+        if (wasActive || !win.activeId || !win.panes[win.activeId])
+            win.activeId = win.primaryId;
+        win.placePanes();
         win.bump();
         win.scheduleSessionSave();
     }
@@ -418,7 +660,13 @@ ApplicationWindow {
                 encoding: doc.encoding || "utf-8"
             });
         }
-        Bridge.saveSession({ active: activeId, docs: list });
+        Bridge.saveSession({
+            active: activeId,
+            primary: primaryId,
+            split: splitId,
+            split_ratio: splitRatio,
+            docs: list
+        });
     }
 
     function autosaveDrafts() {
@@ -482,10 +730,26 @@ ApplicationWindow {
             }
         }
         win.restoring = false;
-        if (panes[lastActive])
-            win.activateTab(lastActive);
-        else if (docs.length > 0)
-            win.activateTab(docs[0].id);
+        // Restore the slot layout from the session, then focus the document
+        // that was focused. Ids that no longer exist fall back gracefully.
+        var primary = (session.primary && panes[session.primary]) ? session.primary : "";
+        var split = (session.split && panes[session.split]) ? session.split : "";
+        if (!primary && panes[lastActive])
+            primary = lastActive;
+        if (!primary && docs.length > 0)
+            primary = docs[0].id;
+        if (split === primary)
+            split = "";
+        win.primaryId = primary;
+        win.splitId = split;
+        var ratio = session.split_ratio;
+        win.splitRatio = (typeof ratio === "number" && ratio > 0.1 && ratio < 0.9) ? ratio : 0.5;
+        win.activeId = panes[lastActive] ? lastActive : primary;
+        win.placePanes();
+        if (panes[win.activeId])
+            panes[win.activeId].focusEditor();
+        win.bump();
+        win.refreshFindForActive();
         win.reportDrafts();
     }
 
@@ -865,6 +1129,16 @@ ApplicationWindow {
         add("Close tab", "Ctrl+W", function () { if (activeId) win.closeTab(activeId); });
         add("Recover unsaved documents", "", function () { win.recoverDrafts(); });
 
+        add("Split view — compare files", "Ctrl+\\", function () { win.toggleSplit(); });
+        add("Compare with file…", "", function () { win.compareWithFile(); });
+        add("Swap panes", "", function () { win.swapPanes(); });
+        add("Close split", "", function () { win.closeSplit(); });
+        add("Focus left pane", "Ctrl+1", function () { win.focusPane(1); });
+        add("Focus right pane", "Ctrl+2", function () { win.focusPane(2); });
+        add("Toggle synchronised scrolling", "", function () {
+            Bridge.updateSettings({ split_sync_scroll: !cfg.split_sync_scroll });
+        });
+
         add("Find", "Ctrl+F", function () { win.openFind(false); });
         add("Find and replace", "Ctrl+H", function () { win.openFind(true); });
         add("Find next", "F3", function () { win.findStep(false); });
@@ -1186,14 +1460,161 @@ ApplicationWindow {
             }
         }
 
-        // Editor area
+        // Editor area — one host normally, two when the split view is on.
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            Item {
-                id: editorHost
+            RowLayout {
+                id: splitArea
                 anchors.fill: parent
+                spacing: 0
+
+                Item {
+                    id: editorHost
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 120
+
+                    // Matching 26 px header, only while split, so both text
+                    // areas start on the same line for an honest comparison.
+                    Rectangle {
+                        id: primaryHeader
+                        visible: win.isSplitVisible()
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: visible ? 26 : 0
+                        color: Util.alpha(win.th.surface, 0.78)
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.right: parent.right
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: win.primaryDocTitle()
+                            color: win.th.muted
+                            font.pixelSize: 11
+                            elide: Text.ElideMiddle
+                        }
+                    }
+
+                    Item {
+                        id: primaryPaneHost
+                        anchors.top: primaryHeader.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                    }
+                }
+
+                // Draggable divider. A double-click recentres the split.
+                Rectangle {
+                    id: splitDivider
+                    visible: win.isSplitVisible()
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: visible ? 5 : 0
+                    color: Util.alpha(win.th.border, 0.35)
+
+                    Rectangle {
+                        width: 1
+                        height: parent.height
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        color: Util.alpha(win.th.accent, divMouse.containsMouse ? 0.7 : 0.28)
+                    }
+                    MouseArea {
+                        id: divMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: function (mouse) {
+                            if (!pressed)
+                                return;
+                            var total = Math.max(1, splitArea.width - 5);
+                            var position = mapToItem(splitArea, mouse.x, 0).x;
+                            win.splitRatio = Util.clamp(position / total, 0.2, 0.8);
+                        }
+                        onDoubleClicked: win.splitRatio = 0.5
+                    }
+                }
+
+                Item {
+                    id: splitHost
+                    visible: win.isSplitVisible()
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: visible ? 160 : 0
+                    Layout.preferredWidth: visible
+                        ? Math.max(160, Math.round((splitArea.width - 5) * (1 - win.splitRatio)))
+                        : 0
+
+                    Rectangle {
+                        id: splitHeader
+                        anchors.top: parent.top
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: 26
+                        color: Util.alpha(win.th.surface, 0.78)
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 10
+                            anchors.right: splitSync.left
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: win.splitDocTitle()
+                            color: win.th.muted
+                            font.pixelSize: 11
+                            elide: Text.ElideMiddle
+                        }
+
+                        Text {
+                            id: splitSync
+                            anchors.right: splitSwap.left
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "sync scroll"
+                            color: win.cfg.split_sync_scroll ? win.th.accent : Util.alpha(win.th.muted, 0.75)
+                            font.pixelSize: 10
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Bridge.updateSettings({ split_sync_scroll: !win.cfg.split_sync_scroll })
+                            }
+                        }
+
+                        IconButton {
+                            id: splitSwap
+                            anchors.right: splitClose.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            glyph: Glyph.arrowRight
+                            hint: "Swap panes"
+                            size: 22
+                            onClicked: win.swapPanes()
+                        }
+
+                        IconButton {
+                            id: splitClose
+                            anchors.right: parent.right
+                            anchors.rightMargin: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            glyph: Glyph.close
+                            hint: "Close split"
+                            size: 22
+                            onClicked: win.closeSplit()
+                        }
+                    }
+
+                    // Panes in the split slot are parented here, below the
+                    // little header bar.
+                    Item {
+                        id: splitPaneHost
+                        anchors.top: splitHeader.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                    }
+                }
             }
 
             // The document count is the whole condition, so it stays a binding:
@@ -1260,6 +1681,12 @@ ApplicationWindow {
                     visible: win.status.line > 0
                     text: win.status.lines + " lines"
                     color: Util.alpha(win.th.muted, 0.85)
+                    font.pixelSize: 10
+                }
+                Text {
+                    visible: win.isSplitVisible()
+                    text: win.cfg.split_sync_scroll ? "split · synced" : "split"
+                    color: Util.alpha(win.th.accent2, 0.85)
                     font.pixelSize: 10
                 }
                 Text {
@@ -1418,6 +1845,14 @@ ApplicationWindow {
         onTriggered: win.saveSession()
     }
 
+    // Clears the synchronised-scroll guard after the paired contentY write has
+    // propagated (the write emits its own change synchronously).
+    Timer {
+        id: syncGuard
+        interval: 0
+        onTriggered: win.syncingScroll = false
+    }
+
     Timer {
         id: autosaveTimer
         interval: Math.max(1000, (win.cfg.autosave_seconds || 0) * 1000)
@@ -1432,6 +1867,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+S"; onActivated: win.saveActive(false) }
     Shortcut { sequence: "Ctrl+Shift+S"; onActivated: win.saveActive(true) }
     Shortcut { sequence: "Ctrl+W"; onActivated: { if (win.activeId) win.closeTab(win.activeId); } }
+    Shortcut { sequence: "Ctrl+\\"; onActivated: win.toggleSplit() }
+    Shortcut { sequence: "Ctrl+1"; onActivated: win.focusPane(1) }
+    Shortcut { sequence: "Ctrl+2"; onActivated: win.focusPane(2) }
     Shortcut { sequence: "Ctrl+F"; onActivated: win.openFind(false) }
     Shortcut { sequence: "Ctrl+H"; onActivated: win.openFind(true) }
     Shortcut { sequence: "F3"; onActivated: win.findStep(false) }

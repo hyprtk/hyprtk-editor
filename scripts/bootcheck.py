@@ -166,6 +166,55 @@ def main() -> int:
         git = bridge.gitStatus(os.path.abspath(__file__))
         if not isinstance(git, dict) or "lines" not in git:
             problems.append(f"bootcheck: gitStatus returned {git!r}")
+        QTimer.singleShot(150, split_view)
+
+    def split_view() -> None:
+        # Two documents are open by now. The split must place one pane in each
+        # host, and commands must follow whichever pane has focus.
+        call("openSplit")
+        if qml("win.isSplitVisible()") is not True:
+            problems.append("bootcheck: openSplit() did not enable the split")
+        primary = str(root.property("primaryId") or "")
+        split = str(root.property("splitId") or "")
+        if not primary or not split or primary == split:
+            problems.append(f"bootcheck: split slots are {primary!r}/{split!r}")
+        if qml("win.panes[win.primaryId] ? win.panes[win.primaryId].visible : null") is not True:
+            problems.append("bootcheck: primary pane is not visible")
+        if qml("win.panes[win.splitId] ? win.panes[win.splitId].visible : null") is not True:
+            problems.append("bootcheck: split pane is not visible")
+        if qml("win.panes[win.splitId] ? (win.panes[win.splitId].parent === splitPaneHost) : null") is not True:
+            problems.append("bootcheck: split pane is not in the split host")
+        if qml("splitHost.visible") is not True:
+            problems.append("bootcheck: split host is not visible")
+        # Geometry: the panes must actually fill their hosts, which is what
+        # proves the `anchors.fill: parent` binding survived the reparent.
+        for side, host in (("primary", "primaryPaneHost"), ("split", "splitPaneHost")):
+            pw = qml(f"win.panes[win.{side}Id] ? win.panes[win.{side}Id].width : -1")
+            hw = qml(f"{host}.width")
+            ph = qml(f"win.panes[win.{side}Id] ? win.panes[win.{side}Id].height : -1")
+            hh = qml(f"{host}.height")
+            if not isinstance(pw, (int, float)) or abs(pw - hw) > 2:
+                problems.append(f"bootcheck: {side} pane width {pw!r} != host {hw!r}")
+            if not isinstance(ph, (int, float)) or abs(ph - hh) > 2:
+                problems.append(f"bootcheck: {side} pane height {ph!r} != host {hh!r}")
+        # Focus-following: activating the right pane makes it the command target.
+        call("focusPane", Q_ARG("QVariant", 2))
+        if str(root.property("activeId") or "") != split:
+            problems.append("bootcheck: focusPane(2) did not move the active document")
+        call("focusPane", Q_ARG("QVariant", 1))
+        if str(root.property("activeId") or "") != primary:
+            problems.append("bootcheck: focusPane(1) did not restore the active document")
+        # Swap exchanges the slots; close collapses back to one pane.
+        call("swapPanes")
+        if str(root.property("primaryId") or "") != split:
+            problems.append("bootcheck: swapPanes() did not exchange the slots")
+        call("closeSplit")
+        if qml("win.isSplitVisible()") is not False:
+            problems.append("bootcheck: closeSplit() left the split open")
+        if qml("splitHost.visible") is not False:
+            problems.append("bootcheck: split host stayed visible after close")
+        if qml("win.panes[win.primaryId] ? win.panes[win.primaryId].visible : null") is not True:
+            problems.append("bootcheck: primary pane hidden after closing the split")
         QTimer.singleShot(150, right_click)
 
     def right_click() -> None:

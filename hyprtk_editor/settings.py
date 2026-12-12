@@ -37,6 +37,7 @@ DEFAULTS: dict = {
     "minimap": True,
     "syntax": True,
     "git_gutter": True,
+    "split_sync_scroll": False,  # synchronised scrolling in the split view
     "print_colour": True,
     "restore_session": True,
     "autosave_seconds": 5,

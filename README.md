@@ -3,7 +3,7 @@
 <img src="docs/branding/banner.png" alt="hyprtk-editor — part of the hyprtk suite" width="100%" />
 
 [![suite](https://img.shields.io/badge/suite-hyprtk-02DEDE?style=flat-square&labelColor=05060B)](https://github.com/hyprtk)
-[![version](https://img.shields.io/badge/version-0.2.8-FD4FB6?style=flat-square&labelColor=05060B)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.3.0-FD4FB6?style=flat-square&labelColor=05060B)](CHANGELOG.md)
 [![wiki](https://img.shields.io/badge/wiki-editor-C084FC?style=flat-square&labelColor=05060B)](https://github.com/hyprtk/hyprtk-editor/wiki)
 [![license](https://img.shields.io/badge/license-MIT-5FB8F5?style=flat-square&labelColor=05060B)](LICENSE)
 
@@ -18,12 +18,13 @@ front, Python behind it. Opens like a notepad, grows into the parts of Kate
 that earn their keep: real tabs, a session, regex search, 600+ syntaxes, a
 command palette, line operations and a minimap.
 
-**Current version: 0.2.8** — see [CHANGELOG.md](CHANGELOG.md).
+**Current version: 0.3.0** — see [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
 **Documents**
 - Tabs with per-tab undo history and scroll position, dirty markers and a close guard; drag to reorder, middle-click to close, wheel to cycle
+- **Split view for comparing two files** (`Ctrl+\`): two full editors side by side — highlighting, git gutter, find and independent scroll — with a draggable divider, swap/close in the header, and optional synchronised scrolling. Commands follow the focused pane, and the layout is restored with the session
 - Session restore (files, caret, scroll, active tab) and autosaved crash-recovery drafts — an unsaved buffer survives a power cut
 - Encoding (UTF-8 / UTF-16 LE/BE / ISO-8859-1 / Windows-1252), BOM and LF/CRLF/CR detection, preserved on save
 - Atomic saves that keep the file mode; a save refuses to overwrite a file that changed on disk
@@ -78,6 +79,7 @@ Then `hyprtk-edit [FILE ...]`, or launch **Text Editor** from the app menu.
 |---|---|
 | New / open / save / save as | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
 | Close tab / next tab / previous tab | `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Split view / focus left / right | `Ctrl+\` / `Ctrl+1` / `Ctrl+2` |
 | Find / replace | `Ctrl+F` / `Ctrl+H` |
 | Find next / previous | `F3` / `Shift+F3` |
 | Go to line | `Ctrl+G` |
@@ -156,8 +158,7 @@ produce black.
   document is rebuilt from the plain text, not copied from the live one.
 - Highlighting colours only what is on screen; off-screen text is coloured as it
   scrolls in. This is deliberate, and invisible in normal use.
-- No LSP, multi-cursor, split view or markdown preview yet — see
-  [PLAN.md](PLAN.md).
+- No LSP, multi-cursor or markdown preview yet — see [PLAN.md](PLAN.md).
 
 ## Development
 

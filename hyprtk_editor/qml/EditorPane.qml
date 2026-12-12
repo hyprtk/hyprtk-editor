@@ -9,6 +9,10 @@ import "theme/util.js" as Util
 // single one) is what keeps per-tab undo history and scroll position intact.
 Item {
     id: pane
+    // Fill whatever host the pane is parented into. Expressing it against
+    // `parent` (rather than the host id) is what lets a pane move between the
+    // single-editor host and a split host without re-anchoring by hand.
+    anchors.fill: parent
 
     property var doc: ({})
     property bool loading: false
@@ -49,6 +53,8 @@ Item {
     signal edited()
     signal dirtyChanged(bool dirty)
     signal cursorMoved()
+    // Scroll position, for the optional synchronised-scroll in a split view.
+    signal scrolled(real y)
 
     function initialize() {
         Bridge.attach(textArea, doc.id);
@@ -514,7 +520,10 @@ Item {
 
     Connections {
         target: view.contentItem
-        function onContentYChanged() { scrollRefresh.restart(); }
+        function onContentYChanged() {
+            scrollRefresh.restart();
+            pane.scrolled(view.contentItem.contentY);
+        }
         function onContentHeightChanged() { scrollRefresh.restart(); }
     }
 

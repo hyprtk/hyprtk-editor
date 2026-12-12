@@ -83,16 +83,15 @@ written down.
 
 ### Wave 3 — the big one (0.2.2)
 
-- [ ] **Split view**, and the refactor it forces. `Bridge._editors` and the QML
-      `panes` map are keyed by **document** id, so one document cannot have two
-      views. Introduce `paneId`: `attach(area, paneId, docId)` and every
-      `refresh/recompute/setSearch/setBrackets/setCurrentLine/setLanguage/
-      setPath/detach` takes the pane key. **Drafts and sessions stay
-      document-keyed** — a draft belongs to a document, not a view. Then a
-      two-pane layout with a dragged handle, `focusPane` tracking, `Ctrl+\`
-      toggle, `Ctrl+1/2` to focus, and the rule that a document lives in one
-      pane (no text mirroring, so undo stays sound). Split ratio and pane
-      assignment persist in the session.
+- [x] **Split view** (shipped). The rule is *a document lives in one pane* (no
+      text mirroring, so undo stays sound), which means the existing
+      document-keyed `Bridge._editors` and QML `panes` maps are already
+      correct — a `paneId` indirection is only needed if the same document must
+      ever appear twice. Implemented as two hosts in `Main.qml` (a pane is
+      reparented between them via `anchors.fill: parent`), a draggable divider,
+      `focusPane` tracking so commands follow the focused pane, `Ctrl+\` toggle,
+      `Ctrl+1/2` focus, optional synchronised scrolling, and session
+      persistence of the slot assignment + ratio.
 - [ ] **Markdown preview** in the secondary pane — nearly free once 3 lands:
       `Bridge.markdownHtml(text)` runs `QTextDocument.setMarkdown()` then
       `toHtml()` with palette CSS injected, rendered by a read-only
